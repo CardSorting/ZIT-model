@@ -1,0 +1,99 @@
+https://huggingface.co/Disty0/Z-Image-Turbo-SDNQ-uint4-svd-r32
+# app.py — Modal + A10 only, Z-Image-Turbo (ZIT) uint4 SDNQ
+import modal
+
+app = modal.App("zit-only")
+
+image = (
+    modal.Image.debian_slim()
+    .pip_install(
+        "torch",
+        "diffusers>=0.30.0",
+        "transformers",
+        "accelerate",
+        "safetensors",
+        "xformers",
+        "sdnq",
+        "Pillow",
+    )
+)
+
+GPU = "A10G"
+
+@app.cls(
+    image=image,
+    gpu=GPU,
+    timeout=600,
+    container_idle_timeout=300,  # keep warm a bit
+)
+class ZITService:
+    def __enter__(self):
+        import torch
+        from diffusers import ZImagePipeline
+        from sdnq.loader import apply_sdnq_options_to_model
+
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+
+        # Small, quantized ZIT (~3.5GB) model
+        self.pipe = ZImagePipeline.from_pretrained(
+            "Disty0/Z-Image-Turbo-SDNQ-uint4-svd-r32",
+            torch_dtype=torch.bfloat16 if self.device == "cuda" else torch.float32,
+        ).to(self.device)
+
+        # Enable SDNQ quantized matmul for speed + lower memory pressure
+        if hasattr(self.pipe, "transformer"):
+            self.pipe.transformer = apply_sdnq_options_to_model(
+                self.pipe.transformer,
+                use_quantized_matmul=True,
+            )
+
+    @modal.method()
+    def generate(
+        self,
+        prompt: str,
+        steps: int = 8,
+        width: int = 1024,
+        height: int = 1024,
+        seed: int | None = None,
+    ) -> bytes:
+        """
+        Returns PNG bytes.
+        Notes:
+          - ZIT is a distilled low-step model. 8–10 steps is the point.
+          - Negative prompts / CFG are not used like SDXL; keep prompts clean.
+        """
+        import io
+        import torch
+
+        gen = torch.Generator(self.device)
+        if seed is not None:
+            gen.manual_seed(seed)
+
+        img = self.pipe(
+            prompt=prompt,
+            num_inference_steps=steps,
+            width=width,
+            height=height,
+            generator=gen,
+        ).images[0]
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+
+# Simple CLI entrypoint (local) to test the remote call
+@app.local_entrypoint()
+def main(
+    prompt: str = "neon ramen shop, rain reflections, cinematic lighting, 35mm photo",
+    steps: int = 8,
+    width: int = 1024,
+    height: int = 1024,
+    seed: int = 42,
+    out: str = "zit.png",
+):
+    png_bytes = ZITService().generate.remote(
+        prompt=prompt, steps=steps, width=width, height=height, seed=seed
+    )
+    with open(out, "wb") as f:
+        f.write(png_bytes)
+    print(f"wrote {out}")
