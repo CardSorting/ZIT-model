@@ -61,8 +61,6 @@ def download_model():
     timeout=1800,
     scaledown_window=300,
     enable_memory_snapshot=False,
-    allow_concurrent_inputs=1, # Strict serialization
-    max_inputs=50, # Recycle container every 50 requests to clear fragmentation
 )
 class ZITServiceA10G:
     @modal.enter()
@@ -72,7 +70,7 @@ class ZITServiceA10G:
         from diffusers import DiffusionPipeline
 
         # Optimize for VRAM fragmentation (Critical for long-running A10G)
-        os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "max_split_size_mb:128"
+        os.environ["PYTORCH_ALLOC_CONF"] = "max_split_size_mb:128"
 
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         
@@ -100,16 +98,17 @@ class ZITServiceA10G:
         # A10G Optimization: Disable torch.compile for stability and enable memory saving
         # Enable VAE slicing and tiling to prevent OOM
         print("Enabling VAE slicing and tiling for A10G...")
-        self.pipe.enable_vae_slicing()
-        self.pipe.enable_vae_tiling()
-        
-        # Enable xformers memory efficient attention (better than slicing for speed/mem balance)
         try:
-            print("Enabling xformers memory efficient attention...")
-            self.pipe.enable_xformers_memory_efficient_attention()
+            self.pipe.enable_vae_slicing()
+            self.pipe.enable_vae_tiling()
+        except AttributeError:
+             print("WARNING: Pipeline does not support VAE slicing/tiling. Skipping.")
         except Exception as e:
-            print(f"WARNING: Could not enable xformers: {e}. Falling back to attention slicing.")
-            self.pipe.enable_attention_slicing("auto")
+             print(f"WARNING: Failed to enable VAE optimizations: {e}")
+        
+        # Enable attention slicing for memory savings
+        print("Enabling attention slicing (max)...")
+        self.pipe.enable_attention_slicing("max")
         
         # Force garbage collection
         gc.collect()
@@ -170,7 +169,7 @@ class ZITServiceA10G:
         # Just die and let Modal spawn a fresh, clean container. This is "smoother" than half-generating.
         t_free, t_total = torch.cuda.mem_get_info()
         t_free_gb = t_free / (1024 ** 3)
-        if t_free_gb < 4.0: # Conservative 4GB buffer
+        if t_free_gb < 1.5: # Lowered threshold for A10G (24GB)
             print(f"PRE-FLIGHT CHECK FAILED: Only {t_free_gb:.2f}GB VRAM free. Restarting container for stability.")
             sys.exit(1)
 

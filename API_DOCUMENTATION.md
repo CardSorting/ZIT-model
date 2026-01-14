@@ -115,15 +115,22 @@ curl -X POST "https://mariecoderinc--zit-h100-stable-fastapi-app.modal.run/gener
 3.  **H100 Optimization**:
     The service is specifically optimized for H100 Tensor Cores with TF32 enabled and utilizes `torch.compile` on the VAE for faster decoding. The first request will trigger compilation; subsequent requests are low-latency.
 
-## A10G Optimization (Cost-Effective)
+## A10G Optimization (Cost-Effective & Hardened)
 
-For a lower-cost alternative, use the A10G-optimized pipeline defined in `app_a10g.py`. This pipeline prioritizes stability and memory efficiency on the 24GB VRAM A10G card.
+For a lower-cost alternative, use the A10G-optimized pipeline defined in `app_a10g.py`. This pipeline prioritizes **stability** and **memory efficiency** on the 24GB VRAM A10G card.
 
-*   **Changes**: Disables `torch.compile`, enables VAE tiling/slicing, and uses aggressive memory management to prevent OOM.
+*   **Endpoint**: `https://mariecoderinc--zit-a10g-fastapi-app.modal.run/generate`
+*   **Service Name**: `zit-a10g`
 *   **Deployment**:
     ```bash
     modal deploy app_a10g.py
     ```
-*   **Service Name**: `zit-a10g`
-*   **Endpoint Construction**: `https://mariecoderinc--zit-a10g-fastapi-app.modal.run/generate` (Example - check actual URL after deployment)
+
+**Hardening Features:**
+1.  **Memory Fragmentation Prevention**: Sets `PYTORCH_ALLOC_CONF=max_split_size_mb:128` to reduce VRAM fragmentation.
+2.  **Pre-Flight VRAM Check**: Proactively restarts the container if free VRAM is below **1.5 GB** before a request starts, ensuring no mid-generation crashes.
+3.  **OOM "Suicide Switch"**: If an OOM occurs, the process exits immediately (`sys.exit(1)`), forcing Modal to provision a fresh, clean container for the next request.
+4.  **Attention Slicing**: Uses `enable_attention_slicing("max")` for minimal peak memory usage.
+5.  **Resolution Snapping**: Inputs are snapped to multiples of 8 to prevent padding overhead.
+6.  **Deep Cleanup**: Utilizes `torch.cuda.ipc_collect()` for thorough memory reclamation between requests.
 
