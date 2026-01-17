@@ -5,10 +5,21 @@ from fastapi import FastAPI, Response
 from pydantic import BaseModel
 import gc
 
+import modal
+from fastapi import FastAPI, Response, BackgroundTasks
+from pydantic import BaseModel
+import gc
+import os
+import json
+import time
+
 app = modal.App("zit-a10g")
 
-# Define a Modal Volume to store the model weights (shared with H100 pipeline)
-vol = modal.Volume.from_name("zit-model-vol", create_if_missing=True)
+# Define Modal Volumes
+# 1. Model Weights (Shared)
+model_vol = modal.Volume.from_name("zit-model-vol", create_if_missing=True)
+# 2. Results & Job State (Persistent)
+results_vol = modal.Volume.from_name("zit-results-vol", create_if_missing=True)
 
 image = (
     modal.Image.debian_slim()
@@ -25,6 +36,7 @@ image = (
         "triton",
         "packaging",
         "ninja",
+        "requests", # For webhooks
     )
     .pip_install("git+https://github.com/huggingface/diffusers.git")
 )
@@ -32,10 +44,11 @@ image = (
 GPU = "A10G"
 MODEL_ID = "Tongyi-MAI/Z-Image-Turbo"
 MODEL_DIR = "/model"
+results_dir = "/results"
 
 @app.function(
     image=image,
-    volumes={MODEL_DIR: vol},
+    volumes={MODEL_DIR: model_vol},
     timeout=3600,  # 1 hour timeout for download
     secrets=[modal.Secret.from_dict({"HF_TOKEN": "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"})],
 )
@@ -52,15 +65,16 @@ def download_model():
         token=os.environ["HF_TOKEN"],
     )
     print("Download complete.")
-    vol.commit()  # Persist changes to the volume
+    model_vol.commit()  # Persist changes to the volume
 
 @app.cls(
     image=image,
     gpu=GPU,
-    volumes={MODEL_DIR: vol},  # Mount the volume
+    volumes={MODEL_DIR: model_vol, results_dir: results_vol},  # Mount both volumes
     timeout=1800,
-    scaledown_window=300,
-    enable_memory_snapshot=False,
+    container_idle_timeout=300, # Keep warm for 5 minutes
+    allow_concurrent_inputs=10, # Handle bursts but queue efficiently
+    concurrency_limit=1, # Strict serialization for GPU safety on A10G
 )
 class ZITServiceA10G:
     @modal.enter()
@@ -139,39 +153,62 @@ class ZITServiceA10G:
                 torch.cuda.empty_cache()
         print("All warmups complete.")
 
+    def _update_status(self, job_id, status, error=None):
+        """Helper to update the job status JSON on the persistent volume."""
+        status_data = {"status": status, "updated_at": time.time()}
+        if error:
+            status_data["error"] = str(error)
+        
+        path = os.path.join(results_dir, f"{job_id}.json")
+        with open(path, "w") as f:
+            json.dump(status_data, f)
+        
+        # IMPORTANT: Commit to make it visible to other containers immediately
+        # Note: modal.Volume commiting can be slow if volume is large, 
+        # but for small JSONs it's the only way to ensure strong consistency if using multi-container.
+        # However, for simple setups, writing to the shared POSIX mount is usually sufficient 
+        # if the web endpoint reads from the same volume.
+        results_vol.commit()
+
     @modal.method()
     def generate(
         self,
+        job_id: str,
         prompt: str,
         steps: int = 9,
         width: int = 1024,
         height: int = 1024,
         seed: int | None = None,
-    ) -> bytes:
+        webhook_url: str | None = None
+    ):
         """
-        Returns PNG bytes.
+        Runs generation and saves result to volume.
         """
-        import io
         import torch
         import sys
-        
+        import requests
+
+        print(f"Starting job {job_id}...")
+        self._update_status(job_id, "generating")
+
         # 1. Validate Max Resolution
         MAX_PIXELS = 1536 * 1536 # Approx 2.3MP
         if width * height > MAX_PIXELS:
-            raise ValueError(f"Resolution {width}x{height} exceeds maximum allowed pixels.")
+            err = f"Resolution {width}x{height} exceeds maximum allowed pixels."
+            self._update_status(job_id, "failed", error=err)
+            return
 
         # 2. Snap dimensions to multiples of 8 (prevent padding OOMs)
         width = (width // 8) * 8
         height = (height // 8) * 8
 
         # 3. Pre-Flight VRAM Safety Check
-        # If we are dangerously low on memory before starting, don't even try.
-        # Just die and let Modal spawn a fresh, clean container. This is "smoother" than half-generating.
         t_free, t_total = torch.cuda.mem_get_info()
         t_free_gb = t_free / (1024 ** 3)
-        if t_free_gb < 1.5: # Lowered threshold for A10G (24GB)
+        if t_free_gb < 1.5: 
             print(f"PRE-FLIGHT CHECK FAILED: Only {t_free_gb:.2f}GB VRAM free. Restarting container for stability.")
-            sys.exit(1)
+            sys.exit(1) # Modal will restart this container and retry the input if retries enabled, strictly speaking we should fail the job if valid. 
+                        # But failing hard here lets Modal infrastructure handle retries or fresh container.
 
         # 4. Aggressive GC before run
         gc.collect()
@@ -181,6 +218,8 @@ class ZITServiceA10G:
         gen = torch.Generator(self.device)
         if seed is not None:
             gen.manual_seed(seed)
+        else:
+            seed = gen.seed()
 
         img = None
         try:
@@ -192,48 +231,40 @@ class ZITServiceA10G:
                 guidance_scale=0.0,
                 generator=gen,
             ).images[0]
+            
+            # Save Image
+            out_path = os.path.join(results_dir, f"{job_id}.png")
+            img.save(out_path, format="PNG")
+            
+            # Mark Success
+            self._update_status(job_id, "completed")
+            print(f"Job {job_id} completed successfully.")
+
+            # Fire Webhook
+            if webhook_url:
+                try:
+                    requests.post(webhook_url, json={"job_id": job_id, "status": "completed"})
+                except Exception as e:
+                    print(f"Webhook failed for {job_id}: {e}")
+
         except torch.cuda.OutOfMemoryError as e:
             print(f"CRITICAL: OOM detected. Restarting container... Error: {e}")
-            sys.exit(1) # Suicide intent: Restart container
+            sys.exit(1)
         except Exception as e:
             print(f"Generation failed: {e}")
-            raise e
+            self._update_status(job_id, "failed", error=str(e))
+            if webhook_url:
+                 try:
+                    requests.post(webhook_url, json={"job_id": job_id, "status": "failed", "error": str(e)})
+                 except: pass
         finally:
-            # 5. Cleanup regardless of success/failure
             if img is not None:
-                pass 
+                del img
             gc.collect()
             torch.cuda.empty_cache()
-            torch.cuda.ipc_collect()
-        
-        if img is None:
-             raise RuntimeError("Image generation failed silently.")
 
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        
-        # Free image memory explicitly
-        del img
-        
-        return buf.getvalue()
 
-# Simple CLI entrypoint (local) to test the remote call
-@app.local_entrypoint()
-def main(
-    prompt: str = "neon ramen shop, rain reflections, cinematic lighting, 35mm photo",
-    steps: int = 8,
-    width: int = 1024,
-    height: int = 1024,
-    seed: int = 42,
-    out: str = "zit-a10g.png",
-):
-    png_bytes = ZITServiceA10G().generate.remote(
-        prompt=prompt, steps=steps, width=width, height=height, seed=seed
-    )
-    with open(out, "wb") as f:
-        f.write(png_bytes)
-    print(f"wrote {out}")
-
+# --- Async API Implementation (Submit & Poll) ---
 
 class GenerateRequest(BaseModel):
     prompt: str
@@ -242,8 +273,13 @@ class GenerateRequest(BaseModel):
     height: int | None = None
     aspect_ratio: str | None = None
     seed: int | None = None
+    webhook_url: str | None = None
 
-web_app = FastAPI()
+web_app = FastAPI(
+    title="Z-Image-Turbo A10G Async API",
+    description="Async Submit & Poll API for ZIT on A10G",
+    version="2.0.0",
+)
 
 def get_dimensions(aspect_ratio: str | None, width: int | None, height: int | None) -> tuple[int, int]:
     # Default to 1024x1024 if nothing specified
@@ -254,7 +290,6 @@ def get_dimensions(aspect_ratio: str | None, width: int | None, height: int | No
     if width or height:
         return width or 1024, height or 1024
 
-    # Map aspect ratios to optimal SDXL dimensions (~1MP)
     ratios = {
         "1:1": (1024, 1024),
         "16:9": (1344, 768),
@@ -266,20 +301,79 @@ def get_dimensions(aspect_ratio: str | None, width: int | None, height: int | No
     }
     return ratios.get(aspect_ratio, (1024, 1024))
 
+@web_app.get("/health")
+async def health():
+    """Health check endpoint for load balancers."""
+    return {"status": "healthy", "service": "zit-a10g-async"}
+
 @web_app.post("/generate")
-def generate(request: GenerateRequest):
+async def submit_job(request: GenerateRequest, response: Response):
+    import uuid
+    
+    job_id = str(uuid.uuid4())
     width, height = get_dimensions(request.aspect_ratio, request.width, request.height)
     
-    png_bytes = ZITServiceA10G().generate.remote(
+    # Initialize status file
+    init_status = {"status": "queued", "created_at": time.time()}
+    status_path = os.path.join(results_dir, f"{job_id}.json")
+    
+    # We write status proactively so polling immediately returns 'queued'
+    # Note: Volume writing inside the web endpoint container
+    with open(status_path, "w") as f:
+        json.dump(init_status, f)
+    # results_vol.commit() # Optional here for speed, but good for safety
+
+    # Spawn background task on GPU
+    ZITServiceA10G().generate.spawn(
+        job_id=job_id,
         prompt=request.prompt,
         steps=request.steps,
         width=width,
         height=height,
-        seed=request.seed
+        seed=request.seed,
+        webhook_url=request.webhook_url
     )
-    return Response(content=png_bytes, media_type="image/png")
+    
+    response.status_code = 202 # Accepted
+    return {"job_id": job_id, "status": "queued"}
 
-@app.function(image=image)
+@web_app.get("/result/{job_id}")
+async def get_result(job_id: str):
+    """
+    Polls for the result.
+    - If status='completed', returns the PNG image.
+    - If status='failed', returns JSON error.
+    - If status='queued' | 'generating', returns JSON status.
+    """
+    # Force volume refresh to see latest updates from GPU workers
+    results_vol.reload()
+    
+    status_path = os.path.join(results_dir, f"{job_id}.json")
+    if not os.path.exists(status_path):
+        return Response(status_code=404, content=json.dumps({"error": "Job not found"}), media_type="application/json")
+        
+    try:
+        with open(status_path, "r") as f:
+            status_data = json.load(f)
+    except Exception:
+        # Race condition handling
+        return {"status": "unknown/reading"}
+
+    status = status_data.get("status")
+    
+    if status == "completed":
+        img_path = os.path.join(results_dir, f"{job_id}.png")
+        if os.path.exists(img_path):
+            with open(img_path, "rb") as f:
+                img_bytes = f.read()
+            return Response(content=img_bytes, media_type="image/png")
+        else:
+            return {"status": "completed", "error": "Image file missing"}
+            
+    # Return status JSON for all other states
+    return status_data
+
+@app.function(image=image, volumes={results_dir: results_vol}) # Web app needs access to results volume too
 @modal.asgi_app()
 def fastapi_app():
     return web_app
