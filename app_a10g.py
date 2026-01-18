@@ -1,71 +1,15 @@
 # https://huggingface.co/Disty0/Z-Image-Turbo-SDNQ-uint4-svd-r32
 # app_a10g.py — Modal + A10G, Z-Image-Turbo (ZIT) uint4 SDNQ
 import modal
-from fastapi import FastAPI, Response
-from pydantic import BaseModel
-import gc
-
-import modal
-from fastapi import FastAPI, Response, BackgroundTasks
-from pydantic import BaseModel
-import gc
 import os
-import json
 import time
+import json
+import gc
 
-app = modal.App("zit-a10g")
-
-# Define Modal Volumes
-# 1. Model Weights (Shared)
-model_vol = modal.Volume.from_name("zit-model-vol", create_if_missing=True)
-# 2. Results & Job State (Persistent)
-results_vol = modal.Volume.from_name("zit-results-vol", create_if_missing=True)
-
-image = (
-    modal.Image.debian_slim()
-    .apt_install("git")
-    .pip_install(
-        "torch",
-        "transformers",
-        "accelerate",
-        "safetensors",
-        "xformers",
-        "Pillow",
-        "huggingface_hub",
-        "fastapi[standard]",
-        "triton",
-        "packaging",
-        "ninja",
-        "requests", # For webhooks
-    )
-    .pip_install("git+https://github.com/huggingface/diffusers.git")
-)
+# Import shared resources from app.py
+from app import app, image, model_vol, results_vol, MODEL_DIR, results_dir
 
 GPU = "A10G"
-MODEL_ID = "Tongyi-MAI/Z-Image-Turbo"
-MODEL_DIR = "/model"
-results_dir = "/results"
-
-@app.function(
-    image=image,
-    volumes={MODEL_DIR: model_vol},
-    timeout=3600,  # 1 hour timeout for download
-    secrets=[modal.Secret.from_dict({"HF_TOKEN": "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"})],
-)
-def download_model():
-    """Downloads the model to the Modal Volume."""
-    from huggingface_hub import snapshot_download
-    import os
-    
-    print(f"Downloading {MODEL_ID} to {MODEL_DIR}...")
-    snapshot_download(
-        repo_id=MODEL_ID,
-        local_dir=MODEL_DIR,
-        ignore_patterns=["*.git*"],  # Ignore git metadata
-        token=os.environ["HF_TOKEN"],
-    )
-    print("Download complete.")
-    model_vol.commit()  # Persist changes to the volume
 
 @app.cls(
     image=image,
@@ -262,118 +206,3 @@ class ZITServiceA10G:
                 del img
             gc.collect()
             torch.cuda.empty_cache()
-
-
-# --- Async API Implementation (Submit & Poll) ---
-
-class GenerateRequest(BaseModel):
-    prompt: str
-    steps: int = 9
-    width: int | None = None
-    height: int | None = None
-    aspect_ratio: str | None = None
-    seed: int | None = None
-    webhook_url: str | None = None
-
-web_app = FastAPI(
-    title="Z-Image-Turbo A10G Async API",
-    description="Async Submit & Poll API for ZIT on A10G",
-    version="2.0.0",
-)
-
-def get_dimensions(aspect_ratio: str | None, width: int | None, height: int | None) -> tuple[int, int]:
-    # Default to 1024x1024 if nothing specified
-    if not aspect_ratio and not width and not height:
-        return 1024, 1024
-        
-    # If width/height explicit, use them (defaulting other to 1024 if missing)
-    if width or height:
-        return width or 1024, height or 1024
-
-    ratios = {
-        "1:1": (1024, 1024),
-        "16:9": (1344, 768),
-        "9:16": (768, 1344),
-        "4:3": (1152, 864),
-        "3:4": (864, 1152),
-        "21:9": (1536, 640),
-        "9:21": (640, 1536),
-    }
-    return ratios.get(aspect_ratio, (1024, 1024))
-
-@web_app.get("/health")
-async def health():
-    """Health check endpoint for load balancers."""
-    return {"status": "healthy", "service": "zit-a10g-async"}
-
-@web_app.post("/generate")
-async def submit_job(request: GenerateRequest, response: Response):
-    import uuid
-    
-    job_id = str(uuid.uuid4())
-    width, height = get_dimensions(request.aspect_ratio, request.width, request.height)
-    
-    # Initialize status file
-    init_status = {"status": "queued", "created_at": time.time()}
-    status_path = os.path.join(results_dir, f"{job_id}.json")
-    
-    # We write status proactively so polling immediately returns 'queued'
-    # Note: Volume writing inside the web endpoint container
-    with open(status_path, "w") as f:
-        json.dump(init_status, f)
-    # results_vol.commit() # Optional here for speed, but good for safety
-
-    # Spawn background task on GPU
-    ZITServiceA10G().generate.spawn(
-        job_id=job_id,
-        prompt=request.prompt,
-        steps=request.steps,
-        width=width,
-        height=height,
-        seed=request.seed,
-        webhook_url=request.webhook_url
-    )
-    
-    response.status_code = 202 # Accepted
-    return {"job_id": job_id, "status": "queued"}
-
-@web_app.get("/result/{job_id}")
-async def get_result(job_id: str):
-    """
-    Polls for the result.
-    - If status='completed', returns the PNG image.
-    - If status='failed', returns JSON error.
-    - If status='queued' | 'generating', returns JSON status.
-    """
-    # Force volume refresh to see latest updates from GPU workers
-    results_vol.reload()
-    
-    status_path = os.path.join(results_dir, f"{job_id}.json")
-    if not os.path.exists(status_path):
-        return Response(status_code=404, content=json.dumps({"error": "Job not found"}), media_type="application/json")
-        
-    try:
-        with open(status_path, "r") as f:
-            status_data = json.load(f)
-    except Exception:
-        # Race condition handling
-        return {"status": "unknown/reading"}
-
-    status = status_data.get("status")
-    
-    if status == "completed":
-        img_path = os.path.join(results_dir, f"{job_id}.png")
-        if os.path.exists(img_path):
-            with open(img_path, "rb") as f:
-                img_bytes = f.read()
-            return Response(content=img_bytes, media_type="image/png")
-        else:
-            return {"status": "completed", "error": "Image file missing"}
-            
-    # Return status JSON for all other states
-    return status_data
-
-@app.function(image=image, volumes={results_dir: results_vol}) # Web app needs access to results volume too
-@modal.asgi_app()
-def fastapi_app():
-    return web_app

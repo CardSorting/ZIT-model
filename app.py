@@ -251,6 +251,7 @@ class GenerateRequest(BaseModel):
     aspect_ratio: str | None = None
     seed: int | None = None
     webhook_url: str | None = None
+    hardware: str = "h100" # Options: "h100", "a10g"
 
 web_app = FastAPI(
     title="Z-Image-Turbo H100 Async API",
@@ -299,15 +300,29 @@ async def submit_job(request: GenerateRequest, response: Response):
     # results_vol.commit() 
 
     # Spawn background task on GPU
-    ZITService().generate.spawn(
-        job_id=job_id,
-        prompt=request.prompt,
-        steps=request.steps,
-        width=width,
-        height=height,
-        seed=request.seed,
-        webhook_url=request.webhook_url
-    )
+    if request.hardware == "a10g":
+        # Import here to avoid top-level circular imports with app_a10g.py
+        from app_a10g import ZITServiceA10G
+        ZITServiceA10G().generate.spawn(
+            job_id=job_id,
+            prompt=request.prompt,
+            steps=request.steps,
+            width=width,
+            height=height,
+            seed=request.seed,
+            webhook_url=request.webhook_url
+        )
+    else:
+        # Default to H100
+        ZITService().generate.spawn(
+            job_id=job_id,
+            prompt=request.prompt,
+            steps=request.steps,
+            width=width,
+            height=height,
+            seed=request.seed,
+            webhook_url=request.webhook_url
+        )
     
     response.status_code = 202 # Accepted
     return {"job_id": job_id, "status": "queued"}

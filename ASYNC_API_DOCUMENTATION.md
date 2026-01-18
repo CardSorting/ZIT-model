@@ -8,8 +8,8 @@ This API provides high-throughput, fault-tolerant text-to-image generation using
 
 | Tier | Application | Base URL |
 |------|-------------|----------|
-| **A10G** | `app_a10g.py` | `https://[YOUR_WORKSPACE]--zit-a10g-async.modal.run` |
-| **H100** | `app.py` | `https://[YOUR_WORKSPACE]--zit-h100-async.modal.run` |
+| **A10G** | `app_a10g.py` | `https://mariecoderinc--zit-a10g-fastapi-app.modal.run` |
+| **H100** | `app.py` | `https://mariecoderinc--zit-h100-stable-fastapi-app.modal.run` |
 
 ---
 
@@ -112,8 +112,8 @@ import requests
 import time
 
 # Choose endpoint
-API_URL = "https://[YOUR_WORKSPACE]--zit-a10g-async.modal.run"
-# API_URL = "https://[YOUR_WORKSPACE]--zit-h100-async.modal.run"
+API_URL = "https://mariecoderinc--zit-a10g-fastapi-app.modal.run"
+# API_URL = "https://mariecoderinc--zit-h100-stable-fastapi-app.modal.run"
 
 def generate_image(prompt):
     # 1. Submit
