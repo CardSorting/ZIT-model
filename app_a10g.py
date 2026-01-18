@@ -6,10 +6,62 @@ import time
 import json
 import gc
 
-# Import shared resources from app.py
-from app import app, image, model_vol, results_vol, MODEL_DIR, results_dir
+# 1. Import shared logic
+from common import create_fastapi_app
+
+app = modal.App("zit-a10g")
+
+# Define Modal Volumes
+# 1. Model Weights (Shared)
+model_vol = modal.Volume.from_name("zit-model-vol", create_if_missing=True)
+# 2. Results & Job State (Persistent)
+results_vol = modal.Volume.from_name("zit-results-vol", create_if_missing=True)
+
+image = (
+    modal.Image.debian_slim()
+    .apt_install("git")
+    .pip_install(
+        "torch",
+        "transformers",
+        "accelerate",
+        "safetensors",
+        "xformers",
+        "Pillow",
+        "huggingface_hub",
+        "fastapi[standard]",
+        "triton",
+        "packaging",
+        "ninja",
+        "requests", # For webhooks
+    )
+    .pip_install("git+https://github.com/huggingface/diffusers.git")
+)
 
 GPU = "A10G"
+MODEL_ID = "Tongyi-MAI/Z-Image-Turbo"
+MODEL_DIR = "/model"
+results_dir = "/results"
+
+@app.function(
+    image=image,
+    volumes={MODEL_DIR: model_vol},
+    timeout=3600,  # 1 hour timeout for download
+    secrets=[modal.Secret.from_dict({"HF_TOKEN": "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"})],
+)
+def download_model():
+    """Downloads the model to the Modal Volume."""
+    from huggingface_hub import snapshot_download
+    import os
+    
+    print(f"Downloading {MODEL_ID} to {MODEL_DIR}...")
+    snapshot_download(
+        repo_id=MODEL_ID,
+        local_dir=MODEL_DIR,
+        ignore_patterns=["*.git*"],  # Ignore git metadata
+        token=os.environ["HF_TOKEN"],
+    )
+    print("Download complete.")
+    model_vol.commit()  # Persist changes to the volume
 
 @app.cls(
     image=image,
@@ -206,3 +258,18 @@ class ZITServiceA10G:
                 del img
             gc.collect()
             torch.cuda.empty_cache()
+
+
+# --- Async API Factory ---
+
+web_app = create_fastapi_app(
+    title="Z-Image-Turbo A10G Async API",
+    service_cls=ZITServiceA10G,
+    results_dir=results_dir,
+    results_vol=results_vol
+)
+
+@app.function(image=image, volumes={results_dir: results_vol})
+@modal.asgi_app()
+def fastapi_app():
+    return web_app
