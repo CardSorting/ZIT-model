@@ -3,14 +3,14 @@ import os
 import json
 import time
 from fastapi import FastAPI, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import modal
 
 class GenerateRequest(BaseModel):
     prompt: str
-    steps: int = 9
-    width: int | None = None
-    height: int | None = None
+    steps: int = Field(9, ge=1, le=50, description="Inference steps")
+    width: int | None = Field(None, ge=64, le=2048)
+    height: int | None = Field(None, ge=64, le=2048)
     aspect_ratio: str | None = None
     seed: int | None = None
     webhook_url: str | None = None

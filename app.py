@@ -34,6 +34,7 @@ image = (
         "requests", # For webhooks
     )
     .pip_install("git+https://github.com/huggingface/diffusers.git")
+    .add_local_file("common.py", "/root/common.py")
 )
 
 GPU = "H100"
@@ -67,10 +68,10 @@ def download_model():
     gpu=GPU,
     volumes={MODEL_DIR: model_vol, results_dir: results_vol},  # Mount both volumes
     timeout=1800,  # Increased timeout for compilation and autotuning
-    container_idle_timeout=300, # Keep warm for 5 minutes
-    allow_concurrent_inputs=10, # Handle bursts but queue efficiently
-    concurrency_limit=1,
+    scaledown_window=300, # Keep warm for 5 minutes
+    max_containers=1,
 )
+@modal.concurrent(max_inputs=10)
 class ZITService:
     @modal.enter()
     def setup(self):
@@ -151,8 +152,14 @@ class ZITService:
             status_data["error"] = str(error)
         
         path = os.path.join(results_dir, f"{job_id}.json")
-        with open(path, "w") as f:
+        tmp_path = f"{path}.tmp"
+        
+        with open(tmp_path, "w") as f:
             json.dump(status_data, f)
+            f.flush()
+            os.fsync(f.fileno())
+            
+        os.replace(tmp_path, path)
         results_vol.commit()
 
     @modal.method()
@@ -219,10 +226,13 @@ class ZITService:
 
             # Fire Webhook
             if webhook_url:
-                try:
-                    requests.post(webhook_url, json={"job_id": job_id, "status": "completed"})
-                except Exception as e:
-                    print(f"Webhook failed for {job_id}: {e}")
+                for i in range(3):
+                    try:
+                        requests.post(webhook_url, json={"job_id": job_id, "status": "completed"}, timeout=10)
+                        break
+                    except Exception as e:
+                        print(f"Webhook attempt {i+1} failed for {job_id}: {e}")
+                        time.sleep(2 ** i)
 
         except torch.cuda.OutOfMemoryError as e:
             print(f"CRITICAL: OOM detected. Restarting container... Error: {e}")
@@ -231,9 +241,12 @@ class ZITService:
             print(f"Generation failed: {e}")
             self._update_status(job_id, "failed", error=str(e))
             if webhook_url:
-                 try:
-                    requests.post(webhook_url, json={"job_id": job_id, "status": "failed", "error": str(e)})
-                 except: pass
+                 for i in range(3):
+                    try:
+                        requests.post(webhook_url, json={"job_id": job_id, "status": "failed", "error": str(e)}, timeout=10)
+                        break
+                    except: 
+                        time.sleep(2 ** i)
         finally:
             if img is not None:
                 del img
