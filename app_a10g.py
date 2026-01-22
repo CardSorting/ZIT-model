@@ -6,9 +6,6 @@ import time
 import json
 import gc
 
-# 1. Import shared logic
-from common import create_fastapi_app
-
 app = modal.App("zit-a10g")
 
 # Define Modal Volumes
@@ -35,6 +32,7 @@ image = (
         "requests", # For webhooks
     )
     .pip_install("git+https://github.com/huggingface/diffusers.git")
+    .add_local_file("common.py", "/root/common.py")
 )
 
 GPU = "A10G"
@@ -68,10 +66,10 @@ def download_model():
     gpu=GPU,
     volumes={MODEL_DIR: model_vol, results_dir: results_vol},  # Mount both volumes
     timeout=1800,
-    container_idle_timeout=300, # Keep warm for 5 minutes
-    allow_concurrent_inputs=10, # Handle bursts but queue efficiently
-    concurrency_limit=1, # Strict serialization for GPU safety on A10G
+    scaledown_window=300, # Keep warm for 5 minutes
+    max_containers=1, # Strict serialization for GPU safety on A10G
 )
+@modal.concurrent(max_inputs=10)  # Handle bursts but queue efficiently
 class ZITServiceA10G:
     @modal.enter()
     def setup(self):
@@ -261,6 +259,8 @@ class ZITServiceA10G:
 
 
 # --- Async API Factory ---
+
+from common import create_fastapi_app
 
 web_app = create_fastapi_app(
     title="Z-Image-Turbo A10G Async API",
