@@ -20,7 +20,7 @@ Check operational status.
   ```json
   {
     "status": "healthy",
-    "service": "zit-h100-async" // or "zit-a10g-async"
+    "service": "z-image-turbo-h100-async-api" // or "z-image-turbo-a10g-async-api"
   }
   ```
 
