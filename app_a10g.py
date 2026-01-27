@@ -24,7 +24,6 @@ image = (
     )
     .pip_install(
         "torch==2.4.0",
-        extra_options="--index-url https://download.pytorch.org/whl/cu124"
     )
     .pip_install(
         "https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.4cxx11abiFALSE-cp310-cp310-linux_x86_64.whl"
@@ -33,7 +32,7 @@ image = (
         "transformers",
         "accelerate",
         "safetensors",
-        "xformers",
+        "xformers==0.0.27.post2",
         "Pillow",
         "huggingface_hub",
         "fastapi[standard]",
@@ -41,7 +40,7 @@ image = (
         "requests",
         "diffusers==0.36.0",
     )
-    .env({"REFRESH_TAG": "flash_attn_283_v1"})
+    .env({"REFRESH_TAG": "flash_attn_283_v2"})
     .add_local_file("common.py", "/root/common.py")
 )
 
