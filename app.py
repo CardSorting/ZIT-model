@@ -48,12 +48,17 @@ image = (
 
 GPU = "H100"
 MODEL_ID = "Tongyi-MAI/Z-Image-Turbo"
-MODEL_DIR = "/model"
+MODEL_ID_BASE = "Tongyi-MAI/Z-Image"
+# Shared mount point for the volume
+MODELS_DIR = "/models"
+# Subdirectories within the volume for each model
+MODEL_DIR = f"{MODELS_DIR}/turbo"
+MODEL_DIR_BASE = f"{MODELS_DIR}/base"
 results_dir = "/results"
 
 @app.function(
     image=image,
-    volumes={MODEL_DIR: model_vol},
+    volumes={MODELS_DIR: model_vol},
     timeout=3600,  # 1 hour timeout for download
     secrets=[modal.Secret.from_dict({"HF_TOKEN": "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"})],
 )
@@ -72,10 +77,31 @@ def download_model():
     print("Download complete.")
     model_vol.commit()  # Persist changes to the volume
 
+@app.function(
+    image=image,
+    volumes={MODELS_DIR: model_vol},
+    timeout=3600,  # 1 hour timeout for download
+    secrets=[modal.Secret.from_dict({"HF_TOKEN": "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"})],
+)
+def download_base_model():
+    """Downloads the base model to the Modal Volume."""
+    from huggingface_hub import snapshot_download
+    import os
+    
+    print(f"Downloading {MODEL_ID_BASE} to {MODEL_DIR_BASE}...")
+    snapshot_download(
+        repo_id=MODEL_ID_BASE,
+        local_dir=MODEL_DIR_BASE,
+        ignore_patterns=["*.git*"],  # Ignore git metadata
+        token=os.environ["HF_TOKEN"],
+    )
+    print("Download complete.")
+    model_vol.commit()  # Persist changes to the volume
+
 @app.cls(
     image=image,
     gpu=GPU,
-    volumes={MODEL_DIR: model_vol, results_dir: results_vol},  # Mount both volumes
+    volumes={MODELS_DIR: model_vol, results_dir: results_vol},  # Mount both volumes
     timeout=1800,  # Increased timeout for compilation and autotuning
     scaledown_window=300, # Keep warm for 5 minutes
     max_containers=1,
@@ -270,6 +296,149 @@ class ZITService:
             torch.cuda.empty_cache()
 
 
+@app.cls(
+    image=image,
+    gpu=GPU,
+    volumes={MODELS_DIR: model_vol, results_dir: results_vol},  # Mount base model volume
+    timeout=1800,
+    scaledown_window=300,
+    max_containers=1,
+)
+@modal.concurrent(max_inputs=10)
+class ZITEnhancedService:
+    """Service for the Z-Image Base model."""
+    @modal.enter()
+    def setup(self):
+        import torch
+        import os
+        from diffusers import DiffusionPipeline
+
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        
+        torch.set_float32_matmul_precision("high")
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
+
+        if not os.path.exists(os.path.join(MODEL_DIR_BASE, "model_index.json")):
+            raise FileNotFoundError(f"Model not found at {MODEL_DIR_BASE}. Please run `modal run app.py::download_base_model` first.")
+
+        print(f"Loading base model from {MODEL_DIR_BASE}...")
+        self.pipe = DiffusionPipeline.from_pretrained(
+            MODEL_DIR_BASE,
+            torch_dtype=torch.bfloat16 if self.device == "cuda" else torch.float32,
+            local_files_only=True,
+        ).to(self.device)
+        
+        self.pipe.to(memory_format=torch.channels_last)
+        torch._inductor.config.fallback_random = True
+        
+        # Warmup for base model
+        print("Warming up base model...")
+        try:
+            self.pipe(
+                prompt="warmup", 
+                num_inference_steps=1,
+                width=1024,
+                height=1024,
+                guidance_scale=0.0
+            )
+        except Exception as e:
+            print(f"⚠️ Base model warmup failed: {e}")
+        print("Base model warmup complete.")
+
+    def _update_status(self, job_id, status, error=None):
+        """Helper to update status."""
+        status_data = {"status": status, "updated_at": time.time()}
+        if error:
+            status_data["error"] = str(error)
+        
+        path = os.path.join(results_dir, f"{job_id}.json")
+        tmp_path = f"{path}.tmp"
+        
+        with open(tmp_path, "w") as f:
+            json.dump(status_data, f)
+            f.flush()
+            os.fsync(f.fileno())
+            
+        os.replace(tmp_path, path)
+        results_vol.commit()
+
+    @modal.method()
+    def generate(
+        self,
+        job_id: str,
+        prompt: str,
+        steps: int = 28, # Recommended for base model
+        width: int = 1024,
+        height: int = 1024,
+        seed: int | None = None,
+        webhook_url: str | None = None
+    ):
+        import torch
+        import sys
+        import requests
+
+        print(f"Starting base job {job_id}...")
+        self._update_status(job_id, "generating")
+
+        width = (width // 8) * 8
+        height = (height // 8) * 8
+
+        gc.collect()
+        torch.cuda.empty_cache()
+
+        gen = torch.Generator(self.device)
+        if seed is not None:
+            gen.manual_seed(seed)
+        else:
+            seed = gen.seed()
+
+        img = None
+        try:
+            img = self.pipe(
+                prompt=prompt,
+                num_inference_steps=steps,
+                width=width,
+                height=height,
+                guidance_scale=5.0, # Base model typically needs CFG
+                generator=gen,
+            ).images[0]
+
+            out_path = os.path.join(results_dir, f"{job_id}.png")
+            img.save(out_path, format="PNG")
+            
+            self._update_status(job_id, "completed")
+            print(f"Base job {job_id} completed successfully.")
+
+            if webhook_url:
+                for i in range(3):
+                    try:
+                        requests.post(webhook_url, json={"job_id": job_id, "status": "completed"}, timeout=10)
+                        break
+                    except Exception as e:
+                        time.sleep(2 ** i)
+
+        except torch.cuda.OutOfMemoryError as e:
+            print(f"CRITICAL: OOM detected. Restarting container... Error: {e}")
+            sys.exit(1)
+        except Exception as e:
+            print(f"Base generation failed: {e}")
+            self._update_status(job_id, "failed", error=str(e))
+            if webhook_url:
+                 for i in range(3):
+                    try:
+                        requests.post(webhook_url, json={"job_id": job_id, "status": "failed", "error": str(e)}, timeout=10)
+                        break
+                    except: 
+                        time.sleep(2 ** i)
+        finally:
+            if img is not None:
+                del img
+            gc.collect()
+            torch.cuda.empty_cache()
+
+
 # --- Async API Implementation (Submit & Poll) ---
 
 # --- Async API Implementation (Submit & Poll) ---
@@ -287,4 +456,17 @@ web_app = create_fastapi_app(
 @modal.asgi_app()
 def fastapi_app():
     return web_app
+
+
+web_app_base = create_fastapi_app(
+    title="Z-Image Base H100 Async API", 
+    service_cls=ZITEnhancedService,
+    results_dir=results_dir,
+    results_vol=results_vol
+)
+
+@app.function(image=image, volumes={results_dir: results_vol})
+@modal.asgi_app()
+def base_fastapi_app():
+    return web_app_base
 

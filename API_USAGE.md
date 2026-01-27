@@ -143,3 +143,51 @@ Same polling mechanism as H100 API.
 ```bash
 curl https://mariecoderinc--zit-a10g-fastapi-app.modal.run/result/{job_id} --output result.png
 ```
+
+---
+
+# Z-Image (Base) H100 API Usage
+
+Base URL: `https://mariecoderinc--zit-h100-stable-base-fastapi-app.modal.run`
+
+## Health Check
+**Endpoint**: `GET /health`
+
+**Example**:
+```bash
+curl https://mariecoderinc--zit-h100-stable-base-fastapi-app.modal.run/health
+```
+
+**Response**:
+```json
+{"status": "healthy", "service": "z-image-base-h100-async-api"}
+```
+
+## Submit Generation Job
+**Endpoint**: `POST /generate`
+
+Submits a new image generation job using the high-quality base model.
+
+**Parameters (JSON body)**:
+- Same as H100 Turbo, but `steps` defaults to **28** (recommended range 28-50).
+- `guidance_scale` is internally set to 5.0 for the base model.
+
+**Example**:
+```bash
+curl -X POST https://mariecoderinc--zit-h100-stable-base-fastapi-app.modal.run/generate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "prompt": "Hyper-realistic portrait of a cyborg, cinematic lighting",
+    "steps": 28
+  }'
+```
+
+## Poll for Results
+**Endpoint**: `GET /result/{job_id}`
+
+Same polling mechanism as other ZIT APIs.
+
+**Example**:
+```bash
+curl https://mariecoderinc--zit-h100-stable-base-fastapi-app.modal.run/result/{job_id} --output result.png
+```
