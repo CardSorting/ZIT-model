@@ -23,16 +23,16 @@ image = (
         "setuptools",
     )
     .pip_install(
-        "torch==2.4.0",
+        "torch==2.5.1",
     )
     .pip_install(
-        "https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.4cxx11abiFALSE-cp310-cp310-linux_x86_64.whl"
+        "https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.5cxx11abiFALSE-cp310-cp310-linux_x86_64.whl"
     )
     .pip_install(
         "transformers",
         "accelerate",
         "safetensors",
-        "xformers==0.0.27.post2",
+        "xformers",
         "Pillow",
         "huggingface_hub",
         "fastapi[standard]",
@@ -40,7 +40,7 @@ image = (
         "requests",
         "diffusers==0.36.0",
     )
-    .env({"REFRESH_TAG": "flash_attn_283_v2"})
+    .env({"REFRESH_TAG": "flash_attn_283_v4"})
     .add_local_file("common.py", "/root/common.py")
 )
 
@@ -109,8 +109,8 @@ class ZITServiceA10G:
             attn_implementation="flash_attention_2",
         ).to(self.device)
 
-        from diffusers.utils.import_utils import is_flash_attn_2_available
-        has_fa2 = is_flash_attn_2_available()
+        from diffusers.utils.import_utils import is_flash_attn_available
+        has_fa2 = is_flash_attn_available()
         print(f"Flash Attention 2 Available: {has_fa2}")
         if has_fa2:
             print(json.dumps({"message": "model_loaded", "method": "flash_attention_2"}))
