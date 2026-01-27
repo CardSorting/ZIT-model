@@ -64,7 +64,7 @@ def create_fastapi_app(title: str, service_cls, results_dir: str, results_vol: m
         # We write status proactively so polling immediately returns 'queued'
         with open(status_path, "w") as f:
             json.dump(init_status, f)
-        # results_vol.commit() 
+        results_vol.commit() 
 
         # Spawn background task on GPU
         service_cls().generate.spawn(

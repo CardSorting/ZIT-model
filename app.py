@@ -133,11 +133,11 @@ class ZITService:
         if hasattr(self.pipe, "vae"):
              # Compile VAE decode for faster image decoding
              print("Compiling VAE decode...")
-             self.pipe.vae.decode = torch.compile(
-                 self.pipe.vae.decode, 
-                 mode="reduce-overhead", 
-                 fullgraph=False,
-             )
+            #  self.pipe.vae.decode = torch.compile(
+            #      self.pipe.vae.decode, 
+            #      mode="reduce-overhead", 
+            #      fullgraph=False,
+            #  )
 
         # Warmup to trigger compilation for all common aspect ratios
         # This ensures users don't hit cold-start compilation times for different shapes

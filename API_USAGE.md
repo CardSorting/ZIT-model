@@ -1,18 +1,28 @@
-# Z-Image-Turbo (ZIT) API Documentation
+# Z-Image-Turbo (ZIT) H100 API Usage
 
-This API allows you to submit image generation jobs to either the H100 or A10G backend services. Both services share the same API schema.
+Base URL: `https://mariecoderinc--zit-h100-stable-fastapi-app.modal.run`
 
-## Base URLs
+## Health Check
+**Endpoint**: `GET /health`
 
-- **H100 Service**: `https://mariecoderinc--zit-h100-stable-fastapi-app.modal.run`
-- **A10G Service**: `https://mariecoderinc--zit-a10g-fastapi-app.modal.run`
+Returns the service status.
+
+**Example**:
+```bash
+curl https://mariecoderinc--zit-h100-stable-fastapi-app.modal.run/health
+```
+
+**Response**:
+```json
+{"status": "healthy", "service": "z-image-turbo-h100-async-api"}
+```
 
 ---
 
-## Endpoints
+## Submit Generation Job
+**Endpoint**: `POST /generate`
 
-### 1. Health Check
-Check operational status.
+Submits a new image generation job. The job is processed asynchronously on an H100 GPU.
 
 - **URL**: `/health`
 - **Method**: `GET`
@@ -24,93 +34,112 @@ Check operational status.
   }
   ```
 
-### 2. Submit Generation Job
-Queue a new image generation task.
+**Parameters (JSON body)**:
+- `prompt` (string, required): The text prompt for generation.
+- `steps` (integer, optional, default: 9): Number of inference steps (1-10 recommended for Turbo, up to 28 for Base).
+- `width` (integer, optional): Image width (snapped to multiples of 8).
+- `height` (integer, optional): Image height (snapped to multiples of 8).
+- `aspect_ratio` (string, optional): Presets like "1:1", "16:9", "9:16", etc. Overrides width/height.
+- `seed` (integer, optional): Random seed.
+- `webhook_url` (string, optional): URL for completion callback.
+- `negative_prompt` (string, optional): Custom negative prompt.
 
-- **URL**: `/generate`
-- **Method**: `POST`
-- **Headers**: `Content-Type: application/json`
-- **Body**:
-  ```json
-  {
-    "prompt": "A cyberpunk bustling street, neon lights, 8k resolution",
-    "steps": 9,                 // Default: 9
-    "width": 1024,              // Optional
-    "height": 1024,             // Optional
-    "aspect_ratio": "16:9",     // Optional (overrides width/height if set)
-    "seed": 42,                 // Optional (random if null)
-    "webhook_url": "https://..." // Optional callback URL
-  }
-  ```
-- **Response** (202 Accepted):
-  ```json
-  {
-    "job_id": "550e8400-e29b-41d4-a716-446655440000",
-    "status": "queued"
-  }
-  ```
 
-### 3. Poll for Results
-Check job status or retrieve the generated image.
+**Example**:
+```bash
+curl -X POST https://mariecoderinc--zit-h100-stable-fastapi-app.modal.run/generate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "prompt": "Cyberpunk city with neon lights",
+    "steps": 9,
+    "aspect_ratio": "16:9"
+  }'
+```
 
-- **URL**: `/result/{job_id}`
-- **Method**: `GET`
-- **Response Types**:
-
-  **Case A: Completed (Image)**
-  - **Status Code**: `200 OK`
-  - **Content-Type**: `image/png`
-  - **Body**: Binary PNG data.
-
-  **Case B: Processing / Queued**
-  - **Status Code**: `200 OK`
-  - **Content-Type**: `application/json`
-  - **Body**:
-    ```json
-    {
-      "status": "queued", // or "generating"
-      "created_at": 1705550000.0,
-      "updated_at": 1705550005.0
-    }
-    ```
-
-  **Case C: Failed**
-  - **Status Code**: `200 OK` (JSON)
-  - **Body**:
-    ```json
-    {
-      "status": "failed",
-      "error": "Detailed error message..."
-    }
-    ```
-
-  **Case D: Not Found**
-  - **Status Code**: `404 Not Found`
-  - **Body**: `{"error": "Job not found"}`
+**Response**:
+```json
+{
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "queued"
+}
+```
 
 ---
 
-## Supported Aspect Ratios
-If `aspect_ratio` is provided, it maps to the following resolutions:
+## Poll for Results
+**Endpoint**: `GET /result/{job_id}`
 
-| Ratio | Resolution |
-|-------|------------|
-| 1:1 | 1024 x 1024 |
-| 16:9 | 1344 x 768 |
-| 9:16 | 768 x 1344 |
-| 4:3 | 1152 x 864 |
-| 3:4 | 864 x 1152 |
-| 21:9 | 1536 x 640 |
-| 9:21 | 640 x 1536 |
+Retrieves the status or the final image of a job.
 
-## Webhooks
-If `webhook_url` is provided, the service will send a POST request upon completion or failure.
+- If **queued** or **generating**: Returns JSON status.
+- If **completed**: Returns the raw PNG image bytes.
+- If **failed**: Returns JSON error details.
 
-**Payload**:
+**Example**:
+```bash
+curl https://mariecoderinc--zit-h100-stable-fastapi-app.modal.run/result/550e8400-e29b-41d4-a716-446655440000 --output result.png
+# (Inspect response headers or content to determine if it is JSON or image)
+```
+
+**Response (In Progress)**:
 ```json
 {
-  "job_id": "...",
-  "status": "completed" // or "failed"
-  // "error": "..." (if failed)
+  "status": "generating",
+  "updated_at": 1700000000.0
 }
+```
+
+**Response (Success)**:
+[Binary PNG Data]
+
+**Response (Failure)**:
+```json
+{
+  "status": "failed",
+  "error": "Detail specific error message"
+}
+```
+
+---
+
+# Z-Image-Turbo (ZIT) A10G API Usage
+
+Base URL: `https://mariecoderinc--zit-a10g-fastapi-app.modal.run`
+
+## Health Check
+**Endpoint**: `GET /health`
+
+**Example**:
+```bash
+curl https://mariecoderinc--zit-a10g-fastapi-app.modal.run/health
+```
+
+**Response**:
+```json
+{"status": "healthy", "service": "z-image-turbo-a10g-async-api"}
+```
+
+## Submit Generation Job
+**Endpoint**: `POST /generate`
+
+Same parameters as H100 API.
+
+**Example**:
+```bash
+curl -X POST https://mariecoderinc--zit-a10g-fastapi-app.modal.run/generate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "prompt": "Cyberpunk city with neon lights",
+    "steps": 9
+  }'
+```
+
+## Poll for Results
+**Endpoint**: `GET /result/{job_id}`
+
+Same polling mechanism as H100 API.
+
+**Example**:
+```bash
+curl https://mariecoderinc--zit-a10g-fastapi-app.modal.run/result/{job_id} --output result.png
 ```
