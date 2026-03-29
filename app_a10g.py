@@ -18,33 +18,23 @@ image = (
     modal.Image.from_registry("nvidia/cuda:12.4.0-devel-ubuntu22.04", add_python="3.10")
     .apt_install("git")
     .pip_install(
-        "ninja",
-        "packaging",
-        "setuptools",
-    )
-    .pip_install(
-        "torch==2.4.0",
+        "torch==2.7.0",
         "torchvision",
         "torchaudio",
         extra_index_url="https://download.pytorch.org/whl/cu124",
     )
     .pip_install(
-        "https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.4cxx11abiFALSE-cp310-cp310-linux_x86_64.whl"
-    )
-    .pip_install(
-        "transformers==4.48.3",
+        "transformers>=4.49.0",
         "accelerate",
         "safetensors",
-        "xformers==0.0.27.post2",
         "Pillow",
         "huggingface_hub",
         "fastapi[standard]",
         "triton",
         "requests",
-        "diffusers==0.36.0",
-        "torch==2.4.0",
+        "diffusers==0.37.1",
     )
-    .env({"REFRESH_TAG": "flash_attn_283_v9"})
+    .env({"REFRESH_TAG": "latest_v1"})
     .add_local_file("common.py", "/root/common.py")
 )
 
@@ -110,15 +100,9 @@ class ZITServiceA10G:
             MODEL_DIR,
             torch_dtype=torch.bfloat16 if self.device == "cuda" else torch.float32,
             local_files_only=True,
-            attn_implementation="flash_attention_2",
+            trust_remote_code=True,
         ).to(self.device)
 
-        from diffusers.utils.import_utils import is_flash_attn_available
-        has_fa2 = is_flash_attn_available()
-        print(f"Flash Attention 2 Available: {has_fa2}")
-        if has_fa2:
-            print(json.dumps({"message": "model_loaded", "method": "flash_attention_2"}))
-        
         # Optimize memory layout for Tensor Cores
         self.pipe.to(memory_format=torch.channels_last)
             
@@ -134,7 +118,7 @@ class ZITServiceA10G:
         except Exception as e:
              print(f"WARNING: Failed to enable VAE optimizations: {e}")
         
-        # Note: attention slicing is omitted as Flash Attention 2 is enabled and handles memory efficiently
+        # Note: attention slicing is omitted as SDPA (built-in) handles memory efficiently
         
         # Force garbage collection
         gc.collect()
