@@ -138,7 +138,7 @@ class ZITService:
             print("Disabling safety checker...")
             self.pipe.safety_checker = None
             
-        # H100/Hopper Optimization: PyTorch 2.11 max-autotune
+        # H100/Hopper Optimization: PyTorch 2.11 reduce-overhead
         # Stability fix: Set fallback_random for reproducible compile behavior
         torch._inductor.config.fallback_random = True
         # Enable FlexAttention/FlashAttention-4 backend
@@ -150,10 +150,10 @@ class ZITService:
         # NOTE: Transformer compilation is disabled to fix "IndexError: index 10 is out of bounds for dimension 0 with size 10"
         # This model's SDNQ implementation is incompatible with current inductor optimizations on the transformer block.
         # if hasattr(self.pipe, "transformer"):
-        #     print("Compiling transformer (max-autotune)...")
+        #     print("Compiling transformer (reduce-overhead)...")
         #     self.pipe.transformer = torch.compile(
         #         self.pipe.transformer, 
-        #         mode="max-autotune", 
+        #         mode="reduce-overhead", 
         #         fullgraph=False,
         #     )
         
