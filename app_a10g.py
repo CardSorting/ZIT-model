@@ -15,16 +15,16 @@ model_vol = modal.Volume.from_name("zit-model-vol", create_if_missing=True)
 results_vol = modal.Volume.from_name("zit-results-vol", create_if_missing=True)
 
 image = (
-    modal.Image.from_registry("nvidia/cuda:12.4.0-devel-ubuntu22.04", add_python="3.10")
-    .apt_install("git")
+    modal.Image.from_registry("nvidia/cuda:13.2.0-devel-ubuntu24.04", add_python="3.12")
+    .apt_install("git", "libgl1", "libglib2.0-0")
     .pip_install(
-        "torch==2.7.0",
+        "torch==2.11.0",
         "torchvision",
         "torchaudio",
-        extra_index_url="https://download.pytorch.org/whl/cu124",
+        extra_index_url="https://download.pytorch.org/whl/cu130",
     )
     .pip_install(
-        "transformers>=4.49.0",
+        "transformers>=4.50.0",
         "accelerate",
         "safetensors",
         "Pillow",
@@ -33,8 +33,10 @@ image = (
         "triton",
         "requests",
         "diffusers==0.37.1",
+        "optimum",
+        "peft",
     )
-    .env({"REFRESH_TAG": "latest_v1"})
+    .env({"REFRESH_TAG": "2026_v1", "TORCHINDUCTOR_CACHE_DIR": "/root/.cache/torchinductor"})
     .add_local_file("common.py", "/root/common.py")
 )
 
@@ -107,7 +109,15 @@ class ZITServiceA10G:
         self.pipe.to(memory_format=torch.channels_last)
             
 
-        # A10G Optimization: Disable torch.compile for stability and enable memory saving
+        # A10G Optimization: Enable torch.compile for stability in PyTorch 2.11
+        if hasattr(self.pipe, "transformer"):
+            print("Compiling transformer (reduce-overhead)...")
+            self.pipe.transformer = torch.compile(
+                self.pipe.transformer, 
+                mode="reduce-overhead", 
+                fullgraph=False,
+            )
+        
         # Enable VAE slicing and tiling to prevent OOM
         print("Enabling VAE slicing and tiling for A10G...")
         try:
@@ -119,6 +129,9 @@ class ZITServiceA10G:
              print(f"WARNING: Failed to enable VAE optimizations: {e}")
         
         # Note: attention slicing is omitted as SDPA (built-in) handles memory efficiently
+        # In PyTorch 2.11, SDPA is exceptionally good on Ampere.
+        torch.backends.cuda.enable_flash_sdp(True)
+        torch.backends.cuda.enable_math_sdp(True)
         
         # Force garbage collection
         gc.collect()

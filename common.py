@@ -111,14 +111,19 @@ def create_fastapi_app(title: str, service_cls, results_dir: str, results_vol: m
     """
     web_app = FastAPI(
         title=title,
-        description=f"Async Submit & Poll API for {title}",
-        version="2.0.0",
+        description=f"Async Submit & Poll API for {title} (2026 Modernized)",
+        version="2.11.0",
     )
 
     @web_app.get("/health")
     async def health():
         """Health check endpoint for load balancers."""
-        return {"status": "healthy", "service": title.lower().replace(" ", "-")}
+        return {
+            "status": "healthy", 
+            "service": title.lower().replace(" ", "-"),
+            "env": "production-2026",
+            "torch": "2.11.0"
+        }
 
     @web_app.post("/generate")
     async def submit_job(request: GenerateRequest, response: Response):

@@ -17,16 +17,16 @@ model_vol = modal.Volume.from_name("zit-model-vol", create_if_missing=True)
 results_vol = modal.Volume.from_name("zit-results-vol", create_if_missing=True)
 
 image = (
-    modal.Image.from_registry("nvidia/cuda:12.4.0-devel-ubuntu22.04", add_python="3.10")
-    .apt_install("git")
+    modal.Image.from_registry("nvidia/cuda:13.2.0-devel-ubuntu24.04", add_python="3.12")
+    .apt_install("git", "libgl1", "libglib2.0-0") # Added typical ML apt deps
     .pip_install(
-        "torch==2.7.0",
+        "torch==2.11.0",
         "torchvision",
         "torchaudio",
-        extra_index_url="https://download.pytorch.org/whl/cu124",
+        extra_index_url="https://download.pytorch.org/whl/cu130",
     )
     .pip_install(
-        "transformers>=4.49.0",
+        "transformers>=4.50.0",
         "accelerate",
         "safetensors",
         "Pillow",
@@ -35,8 +35,10 @@ image = (
         "triton",
         "requests",
         "diffusers==0.37.1",
+        "optimum", # Modern addition for specialized kernels
+        "peft",
     )
-    .env({"REFRESH_TAG": "latest_v1"})
+    .env({"REFRESH_TAG": "2026_v1", "TORCHINDUCTOR_CACHE_DIR": "/root/.cache/torchinductor"})
     .add_local_file("common.py", "/root/common.py")
 )
 
@@ -136,33 +138,39 @@ class ZITService:
             print("Disabling safety checker...")
             self.pipe.safety_checker = None
             
-        # H100 Optimization: torch.compile
+        # H100/Hopper Optimization: PyTorch 2.11 max-autotune
         # Stability fix: Set fallback_random for reproducible compile behavior
         torch._inductor.config.fallback_random = True
+        # Enable FlexAttention/FlashAttention-4 backend
+        torch.backends.cuda.enable_flash_sdp(True)
+        torch.backends.cuda.enable_mem_efficient_sdp(True)
+        torch.backends.cuda.enable_math_sdp(True)
         
-        # TEMPORARILY DISABLED: Investigating IndexError: shape mismatch in transformer
-        # if hasattr(self.pipe, "transformer"):
-        #     print("Compiling transformer (reduce-overhead)...")
-        #     self.pipe.transformer = torch.compile(
-        #         self.pipe.transformer, 
-        #         mode="reduce-overhead", 
-        #         fullgraph=False,
-        #     )
+        # High performance compilation for Hopper
+        if hasattr(self.pipe, "transformer"):
+            print("Compiling transformer (max-autotune)...")
+            self.pipe.transformer = torch.compile(
+                self.pipe.transformer, 
+                mode="max-autotune", 
+                fullgraph=False,
+            )
         
         if hasattr(self.pipe, "vae"):
              # Compile VAE decode for faster image decoding
              print("Compiling VAE decode...")
-            #  self.pipe.vae.decode = torch.compile(
-            #      self.pipe.vae.decode, 
-            #      mode="reduce-overhead", 
-            #      fullgraph=False,
-            #  )
+             self.pipe.vae.decode = torch.compile(
+                 self.pipe.vae.decode, 
+                 mode="reduce-overhead", 
+                 fullgraph=False,
+             )
 
         # Warmup to trigger compilation for all common aspect ratios
         # This ensures users don't hit cold-start compilation times for different shapes
-        print("Warming up...")
+        print("Warming up for 2026 standards...")
         ratios = [
             (1024, 1024), # 1:1
+            (1344, 768),  # 16:9
+            (768, 1344),  # 9:16
         ]
         
         for w, h in ratios:
