@@ -147,22 +147,25 @@ class ZITService:
         torch.backends.cuda.enable_math_sdp(True)
         
         # High performance compilation for Hopper
-        if hasattr(self.pipe, "transformer"):
-            print("Compiling transformer (max-autotune)...")
-            self.pipe.transformer = torch.compile(
-                self.pipe.transformer, 
-                mode="max-autotune", 
-                fullgraph=False,
-            )
+        # NOTE: Transformer compilation is disabled to fix "IndexError: index 10 is out of bounds for dimension 0 with size 10"
+        # This model's SDNQ implementation is incompatible with current inductor optimizations on the transformer block.
+        # if hasattr(self.pipe, "transformer"):
+        #     print("Compiling transformer (max-autotune)...")
+        #     self.pipe.transformer = torch.compile(
+        #         self.pipe.transformer, 
+        #         mode="max-autotune", 
+        #         fullgraph=False,
+        #     )
         
-        if hasattr(self.pipe, "vae"):
-             # Compile VAE decode for faster image decoding
-             print("Compiling VAE decode...")
-             self.pipe.vae.decode = torch.compile(
-                 self.pipe.vae.decode, 
-                 mode="reduce-overhead", 
-                 fullgraph=False,
-             )
+        # VAE Compilation is temporarily disabled for stability during the environment transition.
+        # if hasattr(self.pipe, "vae"):
+        #      # Compile VAE decode for faster image decoding
+        #      print("Compiling VAE decode...")
+        #      self.pipe.vae.decode = torch.compile(
+        #          self.pipe.vae.decode, 
+        #          mode="reduce-overhead", 
+        #          fullgraph=False,
+        #      )
 
         # Warmup to trigger compilation for all common aspect ratios
         # This ensures users don't hit cold-start compilation times for different shapes
@@ -229,12 +232,13 @@ class ZITService:
 
         # 0. Handle Steps Defaults & Limits
         if steps is None:
-            steps = 9
+            steps = 8
         
-        # Turbo model is optimized for 1-10 steps. Higher can be unstable or redundant.
-        if steps > 10:
-            print(f"Capping Turbo steps from {steps} to 10.")
-            steps = 10
+        # Turbo model is optimized for 1-10 steps.
+        # CRITICAL FIX: Cap at 9 steps to prevent "IndexError: index 10 is out of bounds for size 10".
+        if steps > 9:
+            print(f"Capping Turbo steps from {steps} to 9 to prevent crash.")
+            steps = 9
             
         print(f"Effective steps for {job_id}: {steps}")
 

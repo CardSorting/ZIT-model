@@ -109,14 +109,14 @@ class ZITServiceA10G:
         self.pipe.to(memory_format=torch.channels_last)
             
 
-        # A10G Optimization: Enable torch.compile for stability in PyTorch 2.11
-        if hasattr(self.pipe, "transformer"):
-            print("Compiling transformer (reduce-overhead)...")
-            self.pipe.transformer = torch.compile(
-                self.pipe.transformer, 
-                mode="reduce-overhead", 
-                fullgraph=False,
-            )
+        # A10G Optimization: Transformer compilation is disabled to fix "IndexError: index 10 is out of bounds for dimension 0 with size 10"
+        # if hasattr(self.pipe, "transformer"):
+        #     print("Compiling transformer (reduce-overhead)...")
+        #     self.pipe.transformer = torch.compile(
+        #         self.pipe.transformer, 
+        #         mode="reduce-overhead", 
+        #         fullgraph=False,
+        #     )
         
         # Enable VAE slicing and tiling to prevent OOM
         print("Enabling VAE slicing and tiling for A10G...")
@@ -204,12 +204,13 @@ class ZITServiceA10G:
 
         # 0. Handle Steps Defaults & Limits
         if steps is None:
-            steps = 9
+            steps = 8
         
-        # Turbo model is optimized for 1-10 steps. Higher can be unstable or redundant.
-        if steps > 10:
-            print(f"Capping Turbo steps from {steps} to 10.")
-            steps = 10
+        # Turbo model is optimized for 1-10 steps.
+        # CRITICAL FIX: Cap at 9 steps to prevent "IndexError: index 10 is out of bounds for size 10".
+        if steps > 9:
+            print(f"Capping Turbo steps from {steps} to 9 to prevent crash.")
+            steps = 9
             
         print(f"Effective steps for {job_id}: {steps}")
 
