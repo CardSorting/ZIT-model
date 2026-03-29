@@ -43,10 +43,10 @@ image = (
         "fastapi[standard]",
         "triton",
         "requests",
-        "diffusers==0.36.2",
+        "diffusers==0.36.0",
         "torch==2.4.0",
     )
-    .env({"REFRESH_TAG": "flash_attn_283_v8"})
+    .env({"REFRESH_TAG": "flash_attn_283_v9"})
     .add_local_file("common.py", "/root/common.py")
 )
 
