@@ -142,6 +142,11 @@ class ZITService:
         
         # Optimize memory layout for Tensor Cores
         self.pipe.to(memory_format=torch.channels_last)
+
+        # Disable safety checker to prevent silent filtering
+        if hasattr(self.pipe, "safety_checker") and self.pipe.safety_checker is not None:
+            print("Disabling safety checker...")
+            self.pipe.safety_checker = None
             
         # H100 Optimization: torch.compile
         # Stability fix: Set fallback_random for reproducible compile behavior
@@ -209,11 +214,12 @@ class ZITService:
         self,
         job_id: str,
         prompt: str,
-        steps: int = 9,
+        steps: int | None = None,
         width: int = 1024,
         height: int = 1024,
         seed: int | None = None,
-        webhook_url: str | None = None
+        webhook_url: str | None = None,
+        negative_prompt: str | None = None
     ):
         """
         Runs generation and saves result to volume.
@@ -224,6 +230,17 @@ class ZITService:
 
         print(f"Starting job {job_id}...")
         self._update_status(job_id, "generating")
+
+        # 0. Handle Steps Defaults & Limits
+        if steps is None:
+            steps = 9
+        
+        # Turbo model is optimized for 1-10 steps. Higher can be unstable or redundant.
+        if steps > 10:
+            print(f"Capping Turbo steps from {steps} to 10.")
+            steps = 10
+            
+        print(f"Effective steps for {job_id}: {steps}")
 
         # 1. Validate Max Resolution
         MAX_PIXELS = 1536 * 1536 # Approx 2.3MP
@@ -247,16 +264,31 @@ class ZITService:
         else:
             seed = gen.seed()
 
+        # 4. Final Negative Prompt
+        from common import get_responsive_negative_prompt
+        final_negative_prompt = get_responsive_negative_prompt(prompt, negative_prompt)
+        print(f"Negative Prompt: {final_negative_prompt}")
+
         img = None
         try:
-            img = self.pipe(
+            result = self.pipe(
                 prompt=prompt,
+                negative_prompt=final_negative_prompt,
                 num_inference_steps=steps,
                 width=width,
                 height=height,
                 guidance_scale=0.0,
                 generator=gen,
-            ).images[0]
+                output_type="pil",
+            )
+
+            if result is None:
+                raise ValueError("Pipeline returned None")
+            
+            if not hasattr(result, "images") or result.images is None or len(result.images) == 0:
+                raise ValueError(f"Pipeline returned invalid result: {result}")
+
+            img = result.images[0]
 
             # Save Image
             out_path = os.path.join(results_dir, f"{job_id}.png")
@@ -331,6 +363,12 @@ class ZITEnhancedService:
         ).to(self.device)
         
         self.pipe.to(memory_format=torch.channels_last)
+        
+        # Disable safety checker to prevent silent filtering
+        if hasattr(self.pipe, "safety_checker") and self.pipe.safety_checker is not None:
+            print("Disabling base safety checker...")
+            self.pipe.safety_checker = None
+
         torch._inductor.config.fallback_random = True
         
         # Warmup for base model
@@ -369,21 +407,39 @@ class ZITEnhancedService:
         self,
         job_id: str,
         prompt: str,
-        steps: int = 28, # Recommended for base model
+        steps: int | None = None, # Recommended for base model
         width: int = 1024,
         height: int = 1024,
         seed: int | None = None,
-        webhook_url: str | None = None
+        webhook_url: str | None = None,
+        negative_prompt: str | None = None
     ):
         import torch
         import sys
         import requests
+        from common import get_responsive_negative_prompt
 
         print(f"Starting base job {job_id}...")
         self._update_status(job_id, "generating")
 
+        # 0. Handle Steps Defaults & Limits
+        if steps is None:
+            steps = 28
+        
+        # IMPORTANT: Base model has a hard limit of 28 steps (learned timestep embeddings).
+        # Any index >= 29 will cause "index 29 is out of bounds for dimension 0 with size 29".
+        if steps > 28:
+            print(f"Capping Base steps from {steps} to 28 to prevent crash.")
+            steps = 28
+            
+        print(f"Effective steps for {job_id} (Base): {steps}")
+
         width = (width // 8) * 8
         height = (height // 8) * 8
+
+        # Calculate Responsive Negative Prompt
+        final_negative_prompt = get_responsive_negative_prompt(prompt, negative_prompt)
+        print(f"Negative Prompt: {final_negative_prompt}")
 
         gc.collect()
         torch.cuda.empty_cache()
@@ -396,14 +452,24 @@ class ZITEnhancedService:
 
         img = None
         try:
-            img = self.pipe(
+            result = self.pipe(
                 prompt=prompt,
+                negative_prompt=final_negative_prompt,
                 num_inference_steps=steps,
                 width=width,
                 height=height,
                 guidance_scale=5.0, # Base model typically needs CFG
                 generator=gen,
-            ).images[0]
+                output_type="pil",
+            )
+
+            if result is None:
+                raise ValueError("Base pipeline returned None")
+            
+            if not hasattr(result, "images") or result.images is None or len(result.images) == 0:
+                raise ValueError(f"Base pipeline returned invalid result: {result}")
+
+            img = result.images[0]
 
             out_path = os.path.join(results_dir, f"{job_id}.png")
             img.save(out_path, format="PNG")

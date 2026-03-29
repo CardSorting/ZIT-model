@@ -8,12 +8,82 @@ import modal
 
 class GenerateRequest(BaseModel):
     prompt: str
-    steps: int = Field(9, ge=1, le=50, description="Inference steps")
+    steps: int | None = Field(None, ge=1, le=50, description="Inference steps")
     width: int | None = Field(None, ge=64, le=2048)
     height: int | None = Field(None, ge=64, le=2048)
     aspect_ratio: str | None = None
     seed: int | None = None
     webhook_url: str | None = None
+    negative_prompt: str | None = None
+
+def get_responsive_negative_prompt(positive_prompt: str, user_negative_prompt: str | None = None) -> str:
+    """
+    Constructs a high-quality negative prompt based on the positive prompt's context.
+    """
+    # 1. Universal Negatives (Refined Priority - Technical Focus)
+    # Priority: Text/Watermarks > Technical Artifacts > Major Deformities
+    # Removed subjective terms: dull, lighting, low contrast, messy, amateur, etc.
+    universal_negatives = "text, watermark, username, signature, lowres, bad anatomy, bad hands, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, jpeg artifacts, blurry, ugly, deformed, noisy, grainy, glitched, mutated, pixelated, unfocused, compression artifacts, bad aspect ratio"
+    
+    prompt_lower = positive_prompt.lower()
+    style_negatives = []
+
+    # 2. Subject Awareness (Phase 2 - Refined)
+    # Human/Portrait triggers
+    if any(x in prompt_lower for x in ["girl", "boy", "man", "woman", "person", "portrait", "face", "headshot", "people", "human"]):
+        style_negatives.append("bad face, asymmetrical eyes, fused eyes, cross-eyed, bad teeth, bad mouth, mutated hands, fusion, bad proportions")
+
+    # Landscape/Scenery triggers
+    if any(x in prompt_lower for x in ["landscape", "scenery", "mountain", "city", "sky", "view", "outdoors", "nature", "forest", "sea", "ocean"]):
+        style_negatives.append("blurry foreground, blurry background, unfocused, bokeh")
+
+    # 3. Environmental & Atmospheric Logic (Phase 3 - Softened)
+    # Dark/Night triggers
+    if any(x in prompt_lower for x in ["night", "dark", "midnight", "evening", "dim", "shadows", "dusk", "noir"]):
+        # Removed "sun" to allow sunsets/dusk sun; removed "bright" to allow neon/city lights
+        style_negatives.append("overexposed, washed out, flat lighting, daylight")
+
+    # Bright/Day triggers
+    if any(x in prompt_lower for x in ["day", "sun", "sunny", "bright", "morning", "noon", "clear sky", "golden hour"]):
+        # Removed "shadows" to allow depth; removed "dark" to allow contrast
+        style_negatives.append("underexposed, pitch black, night, midnight")
+
+    # Indoor triggers
+    if any(x in prompt_lower for x in ["indoor", "room", "house", "apartment", "inside", "bedroom", "kitchen", "bathroom", "living room", "office"]):
+        style_negatives.append("outdoor, landscape, grass, trees, sky, nature, exterior")
+
+    # Outdoor triggers
+    if any(x in prompt_lower for x in ["outdoor", "park", "forest", "street", "sky", "nature", "beach", "exterior"]):
+        style_negatives.append("indoor, room, wall, ceiling, furniture, interior")
+
+    # 4. Contextual Negatives (Style)
+    # Anime/Illustration triggers
+    if any(x in prompt_lower for x in ["anime", "manga", "illustration", "sketch", "drawing", "cartoon", "comic"]):
+         style_negatives.append("photorealistic, realistic, 3d, render, photograph, real life, lowres, bad anatomy")
+
+    # Photorealistic triggers
+    if any(x in prompt_lower for x in ["photorealistic", "realistic", "photo", "raw", "8k", "dslr", "cinematic", "photography"]):
+         style_negatives.append("anime, cartoon, graphic, text, painting, crayon, graphite, abstract, glitch, deformed, mutated, rendering, cgi, drawing")
+         
+    # 3D/Render triggers
+    if any(x in prompt_lower for x in ["3d", "render", "cgi", "unreal", "blender", "octane"]):
+        style_negatives.append("photo, sketch, painting, 2d, anime, flat, low poly, noisy, grainy")
+
+    # Painting/Art triggers
+    if any(x in prompt_lower for x in ["oil", "acrylic", "watercolor", "painting", "artstation", "canvas"]):
+        style_negatives.append("photo, realistic, 3d, cgi, camera, glitch, deformed")
+
+    # 5. Construct Final Prompt
+    parts = []
+    if user_negative_prompt:
+        parts.append(user_negative_prompt)
+    
+    parts.append(universal_negatives)
+    
+    if style_negatives:
+        parts.extend(style_negatives)
+
+    return ", ".join(parts)
 
 def get_dimensions(aspect_ratio: str | None, width: int | None, height: int | None) -> tuple[int, int]:
     # Default to 1024x1024 if nothing specified
@@ -74,7 +144,8 @@ def create_fastapi_app(title: str, service_cls, results_dir: str, results_vol: m
             width=width,
             height=height,
             seed=request.seed,
-            webhook_url=request.webhook_url
+            webhook_url=request.webhook_url,
+            negative_prompt=request.negative_prompt
         )
         
         response.status_code = 202 # Accepted

@@ -187,7 +187,8 @@ class ZITServiceA10G:
         width: int = 1024,
         height: int = 1024,
         seed: int | None = None,
-        webhook_url: str | None = None
+        webhook_url: str | None = None,
+        negative_prompt: str | None = None
     ):
         """
         Runs generation and saves result to volume.
@@ -195,6 +196,7 @@ class ZITServiceA10G:
         import torch
         import sys
         import requests
+        from common import get_responsive_negative_prompt
 
         print(f"Starting job {job_id}...")
         self._update_status(job_id, "generating")
@@ -229,10 +231,15 @@ class ZITServiceA10G:
         else:
             seed = gen.seed()
 
+        # 5. Final Negative Prompt
+        final_negative_prompt = get_responsive_negative_prompt(prompt, negative_prompt)
+        print(f"Negative Prompt: {final_negative_prompt}")
+
         img = None
         try:
             img = self.pipe(
                 prompt=prompt,
+                negative_prompt=final_negative_prompt,
                 num_inference_steps=steps,
                 width=width,
                 height=height,

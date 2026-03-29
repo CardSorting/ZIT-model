@@ -36,7 +36,7 @@ Submits a new image generation job. The job is processed asynchronously on an H1
 
 **Parameters (JSON body)**:
 - `prompt` (string, required): The text prompt for generation.
-- `steps` (integer, optional, default: 9): Number of inference steps (1-10 recommended for Turbo, up to 28 for Base).
+- `steps` (integer, optional, default: 9): Number of inference steps (1-10 recommended for Turbo, up to 28 for Base). Steps > 10 are capped for Turbo models.
 - `width` (integer, optional): Image width (snapped to multiples of 8).
 - `height` (integer, optional): Image height (snapped to multiples of 8).
 - `aspect_ratio` (string, optional): Presets like "1:1", "16:9", "9:16", etc. Overrides width/height.
@@ -169,8 +169,8 @@ curl https://mariecoderinc--zit-h100-stable-base-fastapi-app.modal.run/health
 Submits a new image generation job using the high-quality base model.
 
 **Parameters (JSON body)**:
-- Same as H100 Turbo, but `steps` defaults to **28** (recommended range 28-50).
-- `guidance_scale` is internally set to 5.0 for the base model.
+- Same as H100 Turbo, but `steps` defaults to **28** (recommended exactly 28).
+- **IMPORTANT**: The base model is optimized for exactly 28 steps. Higher values are capped at 28 to prevent errors.
 
 **Example**:
 ```bash
