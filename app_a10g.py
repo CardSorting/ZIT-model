@@ -171,7 +171,7 @@ class ZITServiceA10G:
         self,
         job_id: str,
         prompt: str,
-        steps: int = 9,
+        steps: int | None = None,
         width: int = 1024,
         height: int = 1024,
         seed: int | None = None,
@@ -188,6 +188,17 @@ class ZITServiceA10G:
 
         print(f"Starting job {job_id}...")
         self._update_status(job_id, "generating")
+
+        # 0. Handle Steps Defaults & Limits
+        if steps is None:
+            steps = 9
+        
+        # Turbo model is optimized for 1-10 steps. Higher can be unstable or redundant.
+        if steps > 10:
+            print(f"Capping Turbo steps from {steps} to 10.")
+            steps = 10
+            
+        print(f"Effective steps for {job_id}: {steps}")
 
         # 1. Validate Max Resolution
         MAX_PIXELS = 1536 * 1536 # Approx 2.3MP
