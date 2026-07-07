@@ -72,5 +72,29 @@ def test_base_model_capping(client_base):
     # Submission to base model
     response = client_base.post("/generate", json={"prompt": "base model test", "steps": 50})
     assert response.status_code == 202
-    # Note: Capping logic happens in the spawned task, not the API layer usually,
-    # but we verify the API accepts it.
+
+def test_generate_invalid_steps_low(client_turbo):
+    """Test that steps < 1 fails validation."""
+    response = client_turbo.post("/generate", json={"prompt": "test", "steps": 0})
+    assert response.status_code == 422
+
+def test_generate_invalid_steps_high(client_turbo):
+    """Test that steps > 50 fails validation."""
+    response = client_turbo.post("/generate", json={"prompt": "test", "steps": 51})
+    assert response.status_code == 422
+
+def test_generate_invalid_dimensions_low(client_turbo):
+    """Test that width < 64 fails validation."""
+    response = client_turbo.post("/generate", json={"prompt": "test", "width": 32})
+    assert response.status_code == 422
+
+def test_generate_invalid_dimensions_high(client_turbo):
+    """Test that height > 2048 fails validation."""
+    response = client_turbo.post("/generate", json={"prompt": "test", "height": 2049})
+    assert response.status_code == 422
+
+def test_generate_invalid_aspect_ratio_preserves_default(client_turbo):
+    """Test that an invalid aspect ratio preset defaults to 1024x1024 and succeeds."""
+    response = client_turbo.post("/generate", json={"prompt": "test", "aspect_ratio": "invalid_ratio"})
+    assert response.status_code == 202
+

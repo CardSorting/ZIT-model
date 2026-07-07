@@ -1,5 +1,5 @@
 # https://huggingface.co/Disty0/Z-Image-Turbo-SDNQ-uint4-svd-r32
-# app.py — Modal + H100, Z-Image-Turbo (ZIT) uint4 SDNQ
+# app.py — Modal + RTX6000, Z-Image-Turbo (ZIT) uint4 SDNQ
 import modal
 from fastapi import FastAPI, Response, BackgroundTasks
 from pydantic import BaseModel
@@ -8,7 +8,7 @@ import os
 import json
 import time
 
-app = modal.App("zit-h100-stable")
+app = modal.App("zit-rtx6000-stable")
 
 # Define Modal Volumes
 # 1. Model Weights (Shared)
@@ -42,7 +42,7 @@ image = (
     .add_local_file("common.py", "/root/common.py")
 )
 
-GPU = "H100"
+GPU = "RTX-PRO-6000"
 MODEL_ID = "Tongyi-MAI/Z-Image-Turbo"
 MODEL_ID_BASE = "Tongyi-MAI/Z-Image"
 # Shared mount point for the volume
@@ -112,7 +112,7 @@ class ZITService:
 
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         
-        # Optimize for H100 Tensor Cores
+        # Optimize for RTX 6000 Tensor Cores
         torch.set_float32_matmul_precision("high")
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
@@ -138,7 +138,7 @@ class ZITService:
             print("Disabling safety checker...")
             self.pipe.safety_checker = None
             
-        # H100/Hopper Optimization: PyTorch 2.11 reduce-overhead
+        # RTX 6000/Ada Lovelace Optimization: PyTorch 2.11 reduce-overhead
         # Stability fix: Set fallback_random for reproducible compile behavior
         torch._inductor.config.fallback_random = True
         # Enable FlexAttention/FlashAttention-4 backend
@@ -146,7 +146,7 @@ class ZITService:
         torch.backends.cuda.enable_mem_efficient_sdp(True)
         torch.backends.cuda.enable_math_sdp(True)
         
-        # High performance compilation for Hopper
+        # High performance compilation for Ada Lovelace
         # NOTE: Transformer compilation is disabled to fix "IndexError: index 10 is out of bounds for dimension 0 with size 10"
         # This model's SDNQ implementation is incompatible with current inductor optimizations on the transformer block.
         # if hasattr(self.pipe, "transformer"):
@@ -512,7 +512,7 @@ class ZITEnhancedService:
 from common import create_fastapi_app
 
 web_app = create_fastapi_app(
-    title="Z-Image-Turbo H100 Async API", 
+    title="Z-Image-Turbo RTX6000 Async API", 
     service_cls=ZITService,
     results_dir=results_dir,
     results_vol=results_vol
@@ -525,7 +525,7 @@ def fastapi_app():
 
 
 web_app_base = create_fastapi_app(
-    title="Z-Image Base H100 Async API", 
+    title="Z-Image Base RTX6000 Async API", 
     service_cls=ZITEnhancedService,
     results_dir=results_dir,
     results_vol=results_vol

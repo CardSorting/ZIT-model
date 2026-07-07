@@ -11,6 +11,28 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 mock_modal = MagicMock()
 sys.modules["modal"] = mock_modal
 
+def mock_decorator(*args, **kwargs):
+    def decorator(cls_or_func):
+        return cls_or_func
+    return decorator
+
+def mock_method(*args, **kwargs):
+    def decorator(func):
+        func.spawn = MagicMock()
+        return func
+    return decorator
+
+# Setup App and module mocks
+mock_app = MagicMock()
+mock_app.cls = mock_decorator
+mock_app.function = mock_decorator
+mock_app.asgi_app = mock_decorator
+
+mock_modal.App.return_value = mock_app
+mock_modal.concurrent = mock_decorator
+mock_modal.asgi_app = mock_decorator
+mock_modal.method = mock_method
+
 # Mock the Volume class specifically
 class MockVolume:
     def __init__(self, name=None, create_if_missing=True):
